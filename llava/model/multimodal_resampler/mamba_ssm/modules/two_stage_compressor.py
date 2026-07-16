@@ -183,6 +183,7 @@ class TwoStageCompressor(nn.Module):
         # Store auxiliary loss parameters
         self.mv_aux_loss_weight = mv_aux_loss_weight
         self.mv_refiner_predict_residual = mv_refiner_predict_residual
+        self.mv_variant = "original"
 
         # Stage 0 (optional): Motion Vector Refiner
         self.use_mv_refiner = use_mv_refiner
@@ -293,6 +294,14 @@ class TwoStageCompressor(nn.Module):
         B, F, H, W, C = space_time_tokens.shape
         aux_loss_dict = {}
 
+        if self.mv_variant not in {"original", "zero_mv", "zero_rmr"}:
+            raise ValueError(f"Unknown MV variant: {self.mv_variant}")
+        if self.mv_variant != "original" and not self.use_mv_refiner:
+            raise RuntimeError("MV variants require the released RMR path")
+        if self.mv_variant == "zero_mv" and motion_vectors is not None:
+            # RMR receives exactly zero, so the residual output is RMR(0) + 0.
+            motion_vectors = torch.zeros_like(motion_vectors)
+
         # Stage 0 (optional): Motion Vector Refinement
         refined_motion_vectors = motion_vectors
         if motion_vectors is not None and self.use_mv_refiner and self.mv_refiner is not None:
@@ -377,6 +386,10 @@ class TwoStageCompressor(nn.Module):
             # Squeeze batch dimension if it was added
             if B_mv == 1 and motion_vectors.shape[0] == 1:
                 refined_motion_vectors = refined_motion_vectors.squeeze(0)
+
+        if self.mv_variant == "zero_rmr" and refined_motion_vectors is not None:
+            # Remove the complete RMR output, including its residual connection.
+            refined_motion_vectors = torch.zeros_like(refined_motion_vectors)
 
         # Stage 1: GOP-level compression
         if refined_motion_vectors is not None and gop_boundaries is not None:

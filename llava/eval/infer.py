@@ -274,6 +274,16 @@ def run(rank, world_size, args):
                                                         overwrite_config = {"temporal_pooling":args.temporal_pooling},
                                                     )
     model.eval()
+
+    core = model.get_model()
+    compressor = getattr(core, "compressor", None)
+    if compressor is None:
+        raise RuntimeError("Loaded model does not expose the ReMoRa compressor")
+    compressor.mv_variant = args.mv_variant
+    rank0_print(f"MV variant: {args.mv_variant}")
+    rank0_print(
+        f"Raw MV staging fix: {'enabled' if args.raw_mv_staging_fix else 'disabled'}"
+    )
     
     # Ensure model is on correct device
     if world_size > 1:
@@ -375,6 +385,14 @@ def run(rank, world_size, args):
                             rank0_print(f"[GOP] Prepared mv_map_tensor for model: {tuple(mv_map_tensor.shape)}")
                     except Exception as e:
                         rank0_print(f"[GOP] Failed to prepare MV maps: {e}")
+
+                    if args.raw_mv_staging_fix:
+                        # Stash raw GOP tensors in the slots consumed by llava_arch.
+                        mv = gop_pack['motion_vectors'].to(device).bfloat16()
+                        core.pending_mv_seqs = [mv]
+                        core.pending_i_indices = [gop_pack['i_frame_indices'].to(device)]
+                        core.pending_gop_boundaries = [gop_pack['gop_boundaries']]
+                        rank0_print(f"[GOP] Staged raw motion vectors: {tuple(mv.shape)}")
 
                     # Prompt
                     if args.use_time_ins:
@@ -491,6 +509,18 @@ def main():
     parser.add_argument("--max_i_frames", type=int, default=64, help="Max I-frames to sample for GOP")
     parser.add_argument("--motion_vector_root", type=str, default="DATAS/motion_vectors", help="Root dir for motion vectors")
     parser.add_argument("--motion_vector_dir", type=str, default=None, help="Explicit dir for motion vectors (overrides root/task)")
+    parser.add_argument(
+        "--raw_mv_staging_fix",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Toggle raw MV staging into the fields consumed by llava_arch",
+    )
+    parser.add_argument(
+        "--mv_variant",
+        choices=("original", "zero_mv", "zero_rmr"),
+        default="original",
+        help="Causal MV intervention applied inside the released ReMoRa compressor",
+    )
 
     # Data
     parser.add_argument("--dataset_name", type=str, default="VideoMME")
@@ -503,6 +533,10 @@ def main():
     parser.add_argument("--cals_acc", action="store_true")
 
     args = parser.parse_args()
+    if args.mv_variant != "original" and not args.use_gop_loading:
+        parser.error("--mv_variant requires --use_gop_loading")
+    if args.mv_variant != "original" and not args.raw_mv_staging_fix:
+        parser.error("--mv_variant requires --raw_mv_staging_fix")
     if args.model_base == "None":
         args.model_base = None
 
