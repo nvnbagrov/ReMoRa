@@ -353,6 +353,12 @@ def run(rank, world_size, args):
                     i_frames = gop_pack['i_frames'].to(device).bfloat16()
                     images = [i_frames]
 
+                    # Stage raw GOP inputs for the two-stage compressor.
+                    core = model.get_model()
+                    core.pending_mv_seqs = [gop_pack['motion_vectors'].to(device).bfloat16()]
+                    core.pending_i_indices = [gop_pack['i_frame_indices'].to(device)]
+                    core.pending_gop_boundaries = [gop_pack['gop_boundaries']]
+
                     # Compute and stash per-GOP MV maps on the core model
                     try:
                         mv = gop_pack['motion_vectors']  # torch tensor (T,H,W,2)
@@ -368,7 +374,6 @@ def run(rank, world_size, args):
                                 seg = mags[start:start+1]
                                 per_gop.append(seg.mean(dim=0))
                         mv_map_tensor = torch.stack(per_gop, dim=0) if len(per_gop) > 0 else None
-                        core = model.get_model()
                         if hasattr(core, "pending_mv_maps"):
                             core.pending_mv_maps = [mv_map_tensor] if mv_map_tensor is not None else None
                         if mv_map_tensor is not None:
